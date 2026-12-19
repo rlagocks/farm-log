@@ -1,6 +1,5 @@
 "use client";
 import { useState } from "react";
-import Link from "next/link";
 
 export default function Settings() {
   const [msg, setMsg] = useState<React.ReactNode>("");
@@ -18,7 +17,6 @@ export default function Settings() {
 
   return (
     <main className="mx-auto max-w-md p-4 space-y-4">
-      <Link href="/" className="text-green-800">← 일지 쓰기</Link>
       <h1 className="text-xl font-bold">설정</h1>
       <button onClick={test} disabled={busy}
         className="w-full rounded-xl bg-green-700 text-white py-3 disabled:opacity-50">노션 연결 테스트</button>

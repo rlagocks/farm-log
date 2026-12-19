@@ -1,10 +1,10 @@
 "use client";
 import { useEffect, useState } from "react";
-import Link from "next/link";
 import { NUMBER_FIELDS, WEATHERS, WORK_TYPES, type JournalInput, type NumKey } from "@/lib/types";
 import { kb, resizeImage, toBase64 } from "@/lib/resize";
 
-type Opt = { id: string; name: string };
+import { Chips, Label, type Opt } from "@/components/ui";
+import type { Crop, Zone } from "@/lib/farm";
 type Photo = { key: string; file: File; url: string; before: number; ai: string };
 type Usage = { input: number; output: number; krw: number };
 type Month = { month: string; krw: number; count: number };
@@ -13,30 +13,6 @@ const thisMonth = () => today().slice(0, 7);
 const won = (n: number) => (n < 10 ? n.toFixed(1) : Math.round(n).toLocaleString());
 
 const today = () => new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Seoul" });
-
-function Chips({ items, value, onChange, multi = true }: {
-  items: readonly Opt[] | readonly string[]; value: string[]; onChange: (v: string[]) => void; multi?: boolean;
-}) {
-  const list = items.map((i) => (typeof i === "string" ? { id: i, name: i } : i));
-  return (
-    <div className="flex flex-wrap gap-2">
-      {list.map((o) => {
-        const on = value.includes(o.id);
-        return (
-          <button type="button" key={o.id}
-            onClick={() => onChange(on ? value.filter((x) => x !== o.id) : multi ? [...value, o.id] : [o.id])}
-            className={`rounded-full border px-3 py-1.5 ${on ? "bg-green-700 text-white border-green-700" : "bg-white"}`}>
-            {o.name}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
-const Label = ({ children }: { children: React.ReactNode }) => (
-  <div className="text-sm font-semibold text-gray-700 mb-1.5">{children}</div>
-);
 
 export default function Write() {
   const [opts, setOpts] = useState<{ zones: Opt[]; crops: Opt[] }>({ zones: [], crops: [] });
@@ -65,9 +41,14 @@ export default function Write() {
       const m = JSON.parse(localStorage.getItem(USAGE_KEY) ?? "null") as Month | null;
       if (m && m.month === thisMonth()) setMonth(m);
     } catch {}
-    fetch("/api/options").then(async (r) => {
-      const j = await r.json();
-      if (r.ok) setOpts(j); else setOptErr(j.error);
+    Promise.all([fetch("/api/zones"), fetch("/api/crops")]).then(async ([rz, rc]) => {
+      const [z, c] = [await rz.json(), await rc.json()];
+      if (!rz.ok || !rc.ok) { setOptErr(z.error ?? c.error); return; }
+      setOpts({
+        zones: (z as Zone[]).map((x) => ({ id: x.id, name: x.name })),
+        // 끝난 작물은 숨김
+        crops: (c as Crop[]).filter((x) => x.state !== "종료").map((x) => ({ id: x.id, name: x.variety ? `${x.name}(${x.variety})` : x.name })),
+      });
     }).catch((e) => setOptErr(String(e)));
   }, []);
 
@@ -198,10 +179,7 @@ export default function Write() {
 
   return (
     <main className="mx-auto max-w-md p-4 pb-28 space-y-5">
-      <header className="flex items-center justify-between">
-        <h1 className="text-2xl font-bold">🌱 일지 쓰기</h1>
-        <Link href="/settings" className="text-gray-500">설정</Link>
-      </header>
+      <h1 className="text-2xl font-bold">🌱 일지 쓰기</h1>
 
       <section>
         <Label>날짜</Label>
@@ -212,12 +190,12 @@ export default function Write() {
       <section>
         <Label>구역</Label>
         {opts.zones.length ? <Chips items={opts.zones} value={zoneIds} onChange={setZoneIds} />
-          : <p className="text-sm text-gray-500">노션 &apos;구역&apos; DB에 구역을 추가하면 여기 나와요</p>}
+          : <p className="text-sm text-gray-500">&apos;구역·작물&apos; 탭에서 구역을 추가하면 여기 나와요</p>}
       </section>
       <section>
         <Label>작물</Label>
         {opts.crops.length ? <Chips items={opts.crops} value={cropIds} onChange={setCropIds} />
-          : <p className="text-sm text-gray-500">노션 &apos;작물&apos; DB에 작물을 추가하면 여기 나와요</p>}
+          : <p className="text-sm text-gray-500">&apos;구역·작물&apos; 탭에서 작물을 추가하면 여기 나와요</p>}
       </section>
 
       <section>

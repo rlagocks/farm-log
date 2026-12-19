@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import type { BlockObjectRequest, CreatePageParameters } from "@notionhq/client";
 import { guard } from "@/lib/auth";
-import { notion, rt } from "@/lib/notion";
+import { errMsg, flatten, notion, rt } from "@/lib/notion";
+import { toJournal } from "@/lib/farm-server";
 import { env } from "@/lib/env";
 import { NUMBER_FIELDS, type JournalInput } from "@/lib/types";
 
@@ -55,5 +56,33 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: true, url: "url" in page ? page.url : null });
   } catch (e) {
     return NextResponse.json({ ok: false, error: e instanceof Error ? e.message : String(e) }, { status: 500 });
+  }
+}
+
+type Filter = NonNullable<Parameters<ReturnType<typeof notion>["dataSources"]["query"]>[0]["filter"]>;
+
+// 일지 목록: ?from=YYYY-MM-DD&to=&zone=id&crop=id&work=물주기&cursor=
+export async function GET(req: Request) {
+  const denied = await guard();
+  if (denied) return denied;
+  try {
+    const q = new URL(req.url).searchParams;
+    const and: Filter[] = [];
+    if (q.get("from")) and.push({ property: "날짜", date: { on_or_after: q.get("from")! } });
+    if (q.get("to")) and.push({ property: "날짜", date: { on_or_before: q.get("to")! } });
+    if (q.get("zone")) and.push({ property: "구역", relation: { contains: q.get("zone")! } });
+    if (q.get("crop")) and.push({ property: "작물", relation: { contains: q.get("crop")! } });
+    if (q.get("work")) and.push({ property: "작업 종류", multi_select: { contains: q.get("work")! } });
+    const r = await notion().dataSources.query({
+      data_source_id: env.journalDs,
+      filter: and.length ? ({ and } as Filter) : undefined,
+      sorts: [{ property: "날짜", direction: "descending" }, { timestamp: "created_time", direction: "descending" }],
+      page_size: 20,
+      start_cursor: q.get("cursor") || undefined,
+    });
+    const items = r.results.filter((x) => "properties" in x).map((x) => toJournal(flatten(x)));
+    return NextResponse.json({ items, next: r.has_more ? r.next_cursor : null });
+  } catch (e) {
+    return NextResponse.json({ error: errMsg(e) }, { status: 500 });
   }
 }
