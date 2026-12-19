@@ -2,10 +2,15 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { NUMBER_FIELDS, WEATHERS, WORK_TYPES, type JournalInput, type NumKey } from "@/lib/types";
-import { kb, resizeImage } from "@/lib/resize";
+import { kb, resizeImage, toBase64 } from "@/lib/resize";
 
 type Opt = { id: string; name: string };
-type Photo = { key: string; file: File; url: string; before: number };
+type Photo = { key: string; file: File; url: string; before: number; ai: string };
+type Usage = { input: number; output: number; krw: number };
+type Month = { month: string; krw: number; count: number };
+const USAGE_KEY = "farmlog-ai-usage";
+const thisMonth = () => today().slice(0, 7);
+const won = (n: number) => (n < 10 ? n.toFixed(1) : Math.round(n).toLocaleString());
 
 const today = () => new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Seoul" });
 
@@ -46,11 +51,20 @@ export default function Write() {
   const [photos, setPhotos] = useState<Photo[]>([]);
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
+  const [blog, setBlog] = useState("");
+  const [usage, setUsage] = useState<Usage | null>(null);
+  const [month, setMonth] = useState<Month | null>(null);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
   const [status, setStatus] = useState<React.ReactNode>("");
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     setDate(today()); // eslint-disable-line react-hooks/set-state-in-effect
+    try {
+      const m = JSON.parse(localStorage.getItem(USAGE_KEY) ?? "null") as Month | null;
+      if (m && m.month === thisMonth()) setMonth(m);
+    } catch {}
     fetch("/api/options").then(async (r) => {
       const j = await r.json();
       if (r.ok) setOpts(j); else setOptErr(j.error);
@@ -64,7 +78,8 @@ export default function Write() {
     for (const f of Array.from(files)) {
       try {
         const small = await resizeImage(f);
-        added.push({ key: crypto.randomUUID(), file: small, url: URL.createObjectURL(small), before: f.size });
+        const ai = await toBase64(await resizeImage(f, 1024, 0.7)); // AI에는 더 작게 보내서 비용 절약
+        added.push({ key: crypto.randomUUID(), file: small, url: URL.createObjectURL(small), before: f.size, ai });
       } catch {
         setStatus(`"${f.name}" 은(는) 읽을 수 없는 사진이에요`);
       }
@@ -84,7 +99,60 @@ export default function Write() {
   function reset() {
     photos.forEach((p) => URL.revokeObjectURL(p.url));
     setPhotos([]); setZoneIds([]); setCropIds([]); setWorks([]); setWeather([]);
-    setKeywords(""); setNums({}); setTitle(""); setBody(""); setDate(today());
+    setKeywords(""); setNums({}); setTitle(""); setBody(""); setBlog(""); setUsage(null); setDate(today());
+  }
+
+  const nameOf = (list: Opt[], ids: string[]) => ids.map((id) => list.find((o) => o.id === id)?.name ?? "").filter(Boolean);
+
+  async function makeDraft() {
+    if (!keywords.trim() && !photos.length) { setStatus("키워드나 사진을 먼저 넣어주세요"); return; }
+    setAiBusy(true); setStatus("✨ AI가 일지를 쓰는 중… (10~20초)");
+    try {
+      const numsNow: Record<string, number> = {};
+      for (const f of NUMBER_FIELDS) {
+        const v = parseFloat(nums[f.key] ?? "");
+        if (Number.isFinite(v)) numsNow[`${f.label}(${f.unit})`] = v;
+      }
+      const r = await fetch("/api/ai", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          date, zones: nameOf(opts.zones, zoneIds), crops: nameOf(opts.crops, cropIds), works,
+          weather: weather[0] ?? "", keywords, nums: numsNow, images: photos.slice(0, 8).map((p) => p.ai),
+        }),
+      });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error);
+      setTitle(j.draft.title); setBody(j.draft.body); setBlog(j.draft.blog);
+      // 키워드에서 뽑은 숫자는 비어 있는 칸만 채움
+      setNums((n) => {
+        const out = { ...n };
+        for (const f of NUMBER_FIELDS) {
+          const v = j.draft.extracted[f.key];
+          if (typeof v === "number" && !(n[f.key] ?? "").trim()) out[f.key] = String(v);
+        }
+        return out;
+      });
+      setUsage(j.usage);
+      const prev = month && month.month === thisMonth() ? month : { month: thisMonth(), krw: 0, count: 0 };
+      const next = { month: prev.month, krw: prev.krw + j.usage.krw, count: prev.count + 1 };
+      setMonth(next); localStorage.setItem(USAGE_KEY, JSON.stringify(next));
+      setStatus("✨ 다 썼어요. 읽어보고 고칠 곳은 고친 뒤 저장하세요.");
+    } catch (e) {
+      setStatus(<span className="text-red-700">❌ {e instanceof Error ? e.message : String(e)}</span>);
+    } finally {
+      setAiBusy(false);
+    }
+  }
+
+  async function copyBlog() {
+    const text = blog.trim() || [title || `${date} 농사일지`, "", body].join("\n");
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const t = document.createElement("textarea"); t.value = text; document.body.appendChild(t);
+      t.select(); document.execCommand("copy"); t.remove();
+    }
+    setCopied(true); setTimeout(() => setCopied(false), 2000);
   }
 
   async function save() {
@@ -204,10 +272,33 @@ export default function Write() {
         </div>
       </section>
 
+      <button type="button" onClick={makeDraft} disabled={aiBusy || busy}
+        className="w-full rounded-xl border-2 border-green-700 py-3 text-lg text-green-800 disabled:opacity-50">
+        {aiBusy ? "✨ 쓰는 중…" : body ? "✨ AI로 다시 쓰기" : "✨ AI로 글 만들기"}
+      </button>
+      {(usage || month) && (
+        <p className="text-center text-xs text-gray-500">
+          {usage && <>이번 글 약 {won(usage.krw)}원 (입력 {usage.input.toLocaleString()} · 출력 {usage.output.toLocaleString()} 토큰)</>}
+          {usage && month && " · "}
+          {month && <>이번 달 {month.count}회 약 {won(month.krw)}원</>}
+        </p>
+      )}
+
       <section className="space-y-2">
-        <Label>제목 · 본문 (3단계에서 AI가 채워줘요, 지금은 직접)</Label>
+        <Label>제목 · 본문 (노션에 저장되는 글, 직접 고쳐도 돼요)</Label>
         <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder={`${date} 농사일지`} className={input} />
         <textarea value={body} onChange={(e) => setBody(e.target.value)} rows={6} placeholder="오늘 한 일" className={input} />
+      </section>
+
+      <section className="space-y-2">
+        <Label>네이버 블로그용 글</Label>
+        <textarea value={blog} onChange={(e) => setBlog(e.target.value)} rows={6}
+          placeholder="AI로 글을 만들면 블로그 말투 버전이 여기 생겨요" className={input} />
+        <button type="button" onClick={copyBlog} disabled={!blog.trim() && !body.trim()}
+          className="w-full rounded-xl bg-[#03c75a] py-3 text-white disabled:opacity-40">
+          {copied ? "✅ 복사했어요! 블로그 글쓰기에 붙여넣기" : "📋 네이버 블로그용 복사"}
+        </button>
+        <p className="text-xs text-gray-500">사진은 블로그 글쓰기 화면에서 직접 올려주세요. (블로그 자동 업로드는 네이버 약관상 지원하지 않아요)</p>
       </section>
 
       {status && <p className="rounded-xl bg-gray-100 p-3">{status}</p>}
